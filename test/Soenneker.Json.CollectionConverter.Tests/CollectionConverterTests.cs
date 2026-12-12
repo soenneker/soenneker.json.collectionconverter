@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -33,6 +34,34 @@ public class CollectionConverterTests
         string second = System.Text.Json.JsonSerializer.Serialize(new[] { 10 }, secondOptions);
 
         first.Should().NotBe(second);
+    }
+
+    [Test]
+    public void Queue_and_stack_preserve_json_enumeration_order()
+    {
+        var options = new JsonSerializerOptions();
+        options.Converters.Add(new CollectionConverter<InstanceIntConverter>());
+        JsonSerializer.Deserialize<Queue<int>>("[1,2,3]", options)!.Should().Equal(1, 2, 3);
+        JsonSerializer.Deserialize<Stack<int>>("[1,2,3]", options)!.Should().Equal(1, 2, 3);
+    }
+
+    [Test]
+    public void Same_converter_reuses_item_metadata_across_reads_and_writes()
+    {
+        int resolutions = 0;
+        var resolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(info =>
+        {
+            if (info.Type == typeof(int))
+                Interlocked.Increment(ref resolutions);
+        });
+        var options = new JsonSerializerOptions { TypeInfoResolver = resolver };
+        options.Converters.Add(new CollectionConverter<InstanceIntConverter>());
+
+        int[] items = JsonSerializer.Deserialize<int[]>("[1,2,3]", options)!;
+        items.Should().Equal(1, 2, 3);
+        _ = JsonSerializer.Serialize(items, options);
+        resolutions.Should().Be(1);
     }
 
     private sealed class InstanceIntConverter : System.Text.Json.Serialization.JsonConverter<int>

@@ -1,4 +1,5 @@
-﻿using System.Text.Json.Serialization.Metadata;
+﻿using System;
+using System.Text.Json.Serialization.Metadata;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,15 +9,15 @@ namespace Soenneker.Json.CollectionConverter;
 internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonConverter<TEnumerable>
     where TEnumerable : IEnumerable<TItem>
 {
-    private readonly JsonSerializerOptions _modifiedOptions;
+    private readonly Lazy<JsonTypeInfo<TItem>> _itemContract;
 
     protected CollectionItemConverterBase(JsonSerializerOptions options, JsonConverter converter)
     {
-        _modifiedOptions = new JsonSerializerOptions(options);
-        _modifiedOptions.Converters.Insert(0, converter);
+        var modifiedOptions = new JsonSerializerOptions(options);
+        modifiedOptions.Converters.Insert(0, converter);
+        // Defer resolution until the serializer has finished constructing the collection contract.
+        _itemContract = new Lazy<JsonTypeInfo<TItem>>(() => modifiedOptions.GetTypeInfo<TItem>());
     }
-
-    private JsonTypeInfo<TItem> ItemContract => _modifiedOptions.GetTypeInfo<TItem>();
 
     protected TCollection BaseRead<TCollection>(ref Utf8JsonReader reader) where TCollection : ICollection<TItem>, new()
     {
@@ -30,7 +31,7 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
             if (reader.TokenType == JsonTokenType.EndArray)
                 return list;
 
-            list.Add(JsonSerializer.Deserialize(ref reader, ItemContract)!);
+            list.Add(JsonSerializer.Deserialize(ref reader, _itemContract.Value)!);
         }
 
         throw new JsonException("The collection JSON array was not terminated.");
@@ -42,7 +43,7 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
 
         foreach (TItem item in value)
         {
-            JsonSerializer.Serialize(writer, item, ItemContract);
+            JsonSerializer.Serialize(writer, item, _itemContract.Value);
         }
 
         writer.WriteEndArray();

@@ -92,7 +92,9 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
                 typeof(ArrayItemConverter<>).MakeGenericType(itemType)
             );
         }
-        else if (!typeToConvert.IsAbstract && !typeToConvert.IsInterface && typeToConvert.GetConstructor(Type.EmptyTypes) != null)
+        else if (!typeToConvert.IsAbstract && !typeToConvert.IsInterface &&
+                 typeToConvert.GetConstructor(Type.EmptyTypes) != null &&
+                 typeof(ICollection<>).MakeGenericType(itemType).IsAssignableFrom(typeToConvert))
         {
             factoryMethod = CreateFactory(
                 typeof(ConcreteCollectionItemConverter<,,>).MakeGenericType(typeToConvert, typeToConvert, itemType)

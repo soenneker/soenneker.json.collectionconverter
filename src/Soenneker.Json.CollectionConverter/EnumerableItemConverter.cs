@@ -10,6 +10,18 @@ internal sealed class EnumerableItemConverter<TEnumerable, TItem> : CollectionIt
 {
     public EnumerableItemConverter(JsonSerializerOptions options, JsonConverter converter) : base(options, converter) { }
 
-    public override TEnumerable Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        throw new NotImplementedException($"Deserialization is not implemented for type {typeof(TEnumerable)}");
+    public override TEnumerable Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (typeof(TEnumerable) == typeof(Queue<TItem>))
+            return (TEnumerable)(object)new Queue<TItem>(BaseRead<List<TItem>>(ref reader));
+
+        if (typeof(TEnumerable) == typeof(Stack<TItem>))
+        {
+            List<TItem> items = BaseRead<List<TItem>>(ref reader);
+            items.Reverse();
+            return (TEnumerable)(object)new Stack<TItem>(items);
+        }
+
+        throw new NotSupportedException($"Deserialization is not implemented for type {typeof(TEnumerable)}");
+    }
 }
