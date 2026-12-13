@@ -23,6 +23,7 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
     [RequiresDynamicCode("Runtime collection discovery constructs generic converters. Use the registered-factories constructor.")]
     public CollectionConverter()
     {
+        _converterFactories = new();
         _canConvert = CanConvertViaReflection;
         _createConverter = CreateConverterViaReflection;
     }
@@ -38,7 +39,7 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
 
 
     // Cache compiled factory methods for converters
-    private readonly ConcurrentDictionary<Type, Func<JsonSerializerOptions, JsonConverter>> _converterFactories = new();
+    private readonly ConcurrentDictionary<Type, Func<JsonSerializerOptions, JsonConverter>>? _converterFactories;
 
     /// <summary>
     /// Determines whether the type is a supported collection whose item type is handled by <typeparamref name="TItemConverter"/>.
@@ -73,7 +74,7 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
             return null;
 
         // Check cache first
-        if (_converterFactories.TryGetValue(typeToConvert, out Func<JsonSerializerOptions, JsonConverter>? factory))
+        if (_converterFactories!.TryGetValue(typeToConvert, out Func<JsonSerializerOptions, JsonConverter>? factory))
         {
             return factory(options);
         }

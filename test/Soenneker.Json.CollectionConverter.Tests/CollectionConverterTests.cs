@@ -46,6 +46,21 @@ public class CollectionConverterTests
     }
 
     [Test]
+    public void Arrays_handle_empty_single_and_growing_buffers()
+    {
+        var options = new JsonSerializerOptions();
+        options.Converters.Add(new CollectionConverter<InstanceIntConverter>());
+        foreach (int count in new[] { 0, 1, 2, 16, 17, 257 })
+        {
+            int[] expected = new int[count];
+            for (int i = 0; i < count; i++)
+                expected[i] = i;
+
+            JsonSerializer.Deserialize<int[]>(JsonSerializer.Serialize(expected), options)!.Should().Equal(expected);
+        }
+    }
+
+    [Test]
     public void Same_converter_reuses_item_metadata_across_reads_and_writes()
     {
         int resolutions = 0;

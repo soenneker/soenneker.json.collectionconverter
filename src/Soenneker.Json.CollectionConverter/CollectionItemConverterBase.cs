@@ -19,6 +19,8 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
         _itemContract = new Lazy<JsonTypeInfo<TItem>>(() => modifiedOptions.GetTypeInfo<TItem>());
     }
 
+    protected JsonTypeInfo<TItem> ItemContract => _itemContract.Value;
+
     protected TCollection BaseRead<TCollection>(ref Utf8JsonReader reader) where TCollection : ICollection<TItem>, new()
     {
         if (reader.TokenType != JsonTokenType.StartArray)
@@ -41,9 +43,20 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
     {
         writer.WriteStartArray();
 
-        foreach (TItem item in value)
+        if (value is TItem[] array)
         {
-            JsonSerializer.Serialize(writer, item, _itemContract.Value);
+            foreach (TItem item in array)
+                JsonSerializer.Serialize(writer, item, ItemContract);
+        }
+        else if (value is List<TItem> list && list.GetType() == typeof(List<TItem>))
+        {
+            foreach (TItem item in list)
+                JsonSerializer.Serialize(writer, item, ItemContract);
+        }
+        else
+        {
+            foreach (TItem item in value)
+                JsonSerializer.Serialize(writer, item, ItemContract);
         }
 
         writer.WriteEndArray();
