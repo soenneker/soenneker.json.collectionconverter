@@ -1,8 +1,10 @@
 ﻿using System;
-using System.Text.Json.Serialization.Metadata;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Soenneker.Json.CollectionConverter;
 
@@ -13,13 +15,80 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
 
     protected CollectionItemConverterBase(JsonSerializerOptions options, JsonConverter converter)
     {
-        var modifiedOptions = new JsonSerializerOptions(options);
-        modifiedOptions.Converters.Insert(0, converter);
-        // Defer resolution until the serializer has finished constructing the collection contract.
-        _itemContract = new Lazy<JsonTypeInfo<TItem>>(() => modifiedOptions.GetTypeInfo<TItem>());
+        ArgumentNullException.ThrowIfNull(options);
+        // Snapshot mutable settings now. Frozen settings can wait until the first item.
+        _itemContract = options.IsReadOnly
+            ? new Lazy<JsonTypeInfo<TItem>>(() => WithConverter(options, converter).GetTypeInfo<TItem>())
+            : new Lazy<JsonTypeInfo<TItem>>(WithConverter(options, converter).GetTypeInfo<TItem>);
+    }
+
+    private static JsonSerializerOptions WithConverter(JsonSerializerOptions options, JsonConverter converter)
+    {
+        var copy = new JsonSerializerOptions(options);
+        copy.Converters.Insert(0, converter);
+        return copy;
     }
 
     protected JsonTypeInfo<TItem> ItemContract => _itemContract.Value;
+
+    protected TResult ReadBuffered<TResult>(ref Utf8JsonReader reader, Func<ReadOnlySpan<TItem>, TResult> create)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray || !reader.Read())
+            throw new JsonException();
+
+        if (reader.TokenType == JsonTokenType.EndArray)
+            return create([]);
+
+        var contract = ItemContract;
+        TItem first = JsonSerializer.Deserialize(ref reader, contract)!;
+        if (!reader.Read())
+            throw new JsonException("The collection JSON array was not terminated.");
+        if (reader.TokenType == JsonTokenType.EndArray)
+            return create([first]);
+
+        TItem second = JsonSerializer.Deserialize(ref reader, contract)!;
+        if (!reader.Read())
+            throw new JsonException("The collection JSON array was not terminated.");
+
+        if (reader.TokenType == JsonTokenType.EndArray)
+            return create([first, second]);
+
+        TItem third = JsonSerializer.Deserialize(ref reader, contract)!;
+        if (!reader.Read())
+            throw new JsonException("The collection JSON array was not terminated.");
+        if (reader.TokenType == JsonTokenType.EndArray)
+            return create([first, second, third]);
+
+        TItem[] buffer = ArrayPool<TItem>.Shared.Rent(16);
+        try
+        {
+            buffer[0] = first;
+            buffer[1] = second;
+            buffer[2] = third;
+            int count = 3;
+            do
+            {
+                if (reader.TokenType == JsonTokenType.EndArray)
+                    return create(buffer.AsSpan(0, count));
+
+                if (count == buffer.Length)
+                {
+                    TItem[] larger = ArrayPool<TItem>.Shared.Rent(checked(count * 2));
+                    buffer.CopyTo(larger, 0);
+                    ArrayPool<TItem>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<TItem>());
+                    buffer = larger;
+                }
+
+                buffer[count++] = JsonSerializer.Deserialize(ref reader, contract)!;
+            } while (reader.Read());
+
+            throw new JsonException("The collection JSON array was not terminated.");
+        }
+        finally
+        {
+            ArrayPool<TItem>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<TItem>());
+        }
+    }
 
     protected TCollection BaseRead<TCollection>(ref Utf8JsonReader reader) where TCollection : ICollection<TItem>, new()
     {
@@ -51,6 +120,21 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
         else if (value is List<TItem> list && list.GetType() == typeof(List<TItem>))
         {
             foreach (TItem item in list)
+                JsonSerializer.Serialize(writer, item, ItemContract);
+        }
+        else if (value is HashSet<TItem> set && set.GetType() == typeof(HashSet<TItem>))
+        {
+            foreach (TItem item in set)
+                JsonSerializer.Serialize(writer, item, ItemContract);
+        }
+        else if (value is Queue<TItem> queue && queue.GetType() == typeof(Queue<TItem>))
+        {
+            foreach (TItem item in queue)
+                JsonSerializer.Serialize(writer, item, ItemContract);
+        }
+        else if (value is Stack<TItem> stack && stack.GetType() == typeof(Stack<TItem>))
+        {
+            foreach (TItem item in stack)
                 JsonSerializer.Serialize(writer, item, ItemContract);
         }
         else

@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -19,11 +18,11 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
     private readonly Func<Type, JsonSerializerOptions, JsonConverter?> _createConverter;
 
     /// <summary>Creates a reflection-based factory. Use explicit closed converter registrations when trimming.</summary>
-    [RequiresUnreferencedCode("Runtime collection discovery requires constructors and interfaces. Use the registered-factories constructor.")]
+    [RequiresUnreferencedCode("Runtime collection discovery requires constructors, factory methods and interfaces. Use the registered-factories constructor.")]
     [RequiresDynamicCode("Runtime collection discovery constructs generic converters. Use the registered-factories constructor.")]
     public CollectionConverter()
     {
-        _converterFactories = new();
+        _converterFactories = new(concurrencyLevel: 1, capacity: 4);
         _canConvert = CanConvertViaReflection;
         _createConverter = CreateConverterViaReflection;
     }
@@ -38,8 +37,9 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
     }
 
 
-    // Cache compiled factory methods for converters
-    private readonly ConcurrentDictionary<Type, Func<JsonSerializerOptions, JsonConverter>>? _converterFactories;
+    private delegate JsonConverter ConverterFactory(JsonSerializerOptions options, JsonConverter itemConverter);
+
+    private readonly ConcurrentDictionary<Type, ConverterFactory>? _converterFactories;
 
     /// <summary>
     /// Determines whether the type is a supported collection whose item type is handled by <typeparamref name="TItemConverter"/>.
@@ -66,7 +66,7 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
     /// <returns>The collection converter, or <see langword="null"/> when the type is unsupported.</returns>
     public override JsonConverter? CreateConverter(Type typeToConvert, JsonSerializerOptions options) => _createConverter(typeToConvert, options);
 
-    [RequiresUnreferencedCode("Runtime collection discovery requires preserved constructors and interfaces.")]
+    [RequiresUnreferencedCode("Runtime collection discovery requires preserved constructors, factory methods and interfaces.")]
     [RequiresDynamicCode("Runtime collection discovery constructs generic converters.")]
     private JsonConverter? CreateConverterViaReflection(Type typeToConvert, JsonSerializerOptions options)
     {
@@ -74,9 +74,9 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
             return null;
 
         // Check cache first
-        if (_converterFactories!.TryGetValue(typeToConvert, out Func<JsonSerializerOptions, JsonConverter>? factory))
+        if (_converterFactories!.TryGetValue(typeToConvert, out ConverterFactory? factory))
         {
-            return factory(options);
+            return factory(options, _itemConverter);
         }
 
         // Get item type details
@@ -85,7 +85,7 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
         if (itemType == null)
             return null;
 
-        Func<JsonSerializerOptions, JsonConverter>? factoryMethod = null;
+        ConverterFactory? factoryMethod = null;
 
         if (isArray)
         {
@@ -122,7 +122,7 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
             }
         }
 
-        // Fallback for non-deserializable types
+        // Queue, stack and write-only enumerable types
         if (factoryMethod == null)
         {
             factoryMethod = CreateFactory(
@@ -130,30 +130,15 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
             );
         }
 
-        if (factoryMethod == null)
-            return null;
-
         // Cache and return the converter
         _converterFactories[typeToConvert] = factoryMethod;
-        return factoryMethod(options);
+        return factoryMethod(options, _itemConverter);
     }
 
-    [RequiresUnreferencedCode("Runtime converter creation requires preserved constructors.")]
-    private Func<JsonSerializerOptions, JsonConverter> CreateFactory(Type converterType)
+    [RequiresUnreferencedCode("Runtime converter creation requires preserved factory methods.")]
+    private static ConverterFactory CreateFactory([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type converterType)
     {
-        // Get the constructor with parameters (JsonSerializerOptions, TItemConverter)
-        ConstructorInfo? constructor = converterType.GetConstructor([typeof(JsonSerializerOptions), typeof(TItemConverter)]);
-        if (constructor == null)
-            throw new InvalidOperationException($"No matching constructor found for {converterType}");
-
-        // Parameters for the lambda
-        ParameterExpression optionsParam = Expression.Parameter(typeof(JsonSerializerOptions), "options");
-        ConstantExpression itemConverterConstant = Expression.Constant(_itemConverter, typeof(TItemConverter));
-
-        // Constructor call
-        NewExpression newExpression = Expression.New(constructor, optionsParam, itemConverterConstant);
-
-        // Compile the expression tree into a delegate
-        return Expression.Lambda<Func<JsonSerializerOptions, JsonConverter>>(newExpression, optionsParam).Compile();
+        MethodInfo method = converterType.GetMethod(nameof(ArrayItemConverter<object>.Create), BindingFlags.Public | BindingFlags.Static)!;
+        return method.CreateDelegate<ConverterFactory>();
     }
 }

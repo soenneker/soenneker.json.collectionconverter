@@ -79,6 +79,63 @@ public class CollectionConverterTests
         resolutions.Should().Be(1);
     }
 
+    [Test]
+    public void Buffered_collections_preserve_order_across_growth_and_parse_failures()
+    {
+        var options = new JsonSerializerOptions();
+        options.Converters.Add(new CollectionConverter<InstanceIntConverter>());
+
+        Action invalid = () => JsonSerializer.Deserialize<List<int>>("[1,2,3,4,false]", options);
+        invalid.Should().Throw<JsonException>();
+
+        foreach (int size in new[] { 0, 1, 2, 3, 4, 16, 17, 257 })
+        {
+            var expected = new int[size];
+            for (int i = 0; i < size; i++)
+                expected[i] = i;
+
+            string json = JsonSerializer.Serialize(expected);
+            JsonSerializer.Deserialize<IReadOnlyList<int>>(json, options)!.Should().Equal(expected);
+            JsonSerializer.Deserialize<Queue<int>>(json, options)!.Should().Equal(expected);
+            JsonSerializer.Deserialize<Stack<int>>(json, options)!.Should().Equal(expected);
+        }
+    }
+
+    [Test]
+    public void Registered_converters_snapshot_mutable_options_before_first_read()
+    {
+        var settings = new JsonSerializerOptions { TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() };
+        var converter = CollectionConverters.Collection<List<int>, int>(settings, new InstanceIntConverter());
+        settings.TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver
+        {
+            Modifiers = { _ => throw new InvalidOperationException("Unexpected resolver") }
+        };
+
+        var options = new JsonSerializerOptions();
+        options.Converters.Add(converter);
+        JsonSerializer.Deserialize<List<int>>("[1,2]", options)!.Should().Equal(1, 2);
+    }
+
+    [Test]
+    public void Frozen_options_do_not_resolve_item_metadata_for_empty_collections()
+    {
+        var resolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+        int count = 0;
+        resolver.Modifiers.Add(info =>
+        {
+            if (info.Type == typeof(int))
+                count++;
+        });
+        var options = new JsonSerializerOptions { TypeInfoResolver = resolver };
+        options.Converters.Add(new CollectionConverter<InstanceIntConverter>());
+        options.MakeReadOnly();
+
+        JsonSerializer.Deserialize<List<int>>("[]", options)!.Should().BeEmpty();
+        count.Should().Be(0);
+        JsonSerializer.Deserialize<List<int>>("[1]", options)!.Should().Equal(1);
+        count.Should().Be(1);
+    }
+
     private sealed class InstanceIntConverter : System.Text.Json.Serialization.JsonConverter<int>
     {
         private static int _nextId;

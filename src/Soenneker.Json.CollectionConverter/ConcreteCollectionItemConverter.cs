@@ -12,6 +12,14 @@ internal sealed class ConcreteCollectionItemConverter<TCollection, TEnumerable, 
 {
     public ConcreteCollectionItemConverter(JsonSerializerOptions options, JsonConverter converter) : base(options, converter) { }
 
-    public override TEnumerable Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        BaseRead<TCollection>(ref reader);
+    public static JsonConverter Create(JsonSerializerOptions options, JsonConverter converter) =>
+        new ConcreteCollectionItemConverter<TCollection, TEnumerable, TItem>(options, converter);
+
+    public override TEnumerable Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (typeof(TCollection) == typeof(List<TItem>))
+            return (TEnumerable)(object)ReadBuffered<List<TItem>>(ref reader, static items => [.. items]);
+
+        return BaseRead<TCollection>(ref reader);
+    }
 }

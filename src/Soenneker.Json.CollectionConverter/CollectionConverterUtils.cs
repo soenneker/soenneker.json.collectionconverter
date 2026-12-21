@@ -19,6 +19,17 @@ internal static class CollectionConverterUtils
         if (type.IsArray)
             return type.GetArrayRank() == 1 ? (type.GetElementType(), true, false) : (null, false, false);
 
+        if (type.IsConstructedGenericType)
+        {
+            Type definition = type.GetGenericTypeDefinition();
+            if (definition == typeof(List<>) || definition == typeof(IList<>) || definition == typeof(ICollection<>) ||
+                definition == typeof(IEnumerable<>) || definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlyCollection<>) ||
+                definition == typeof(Queue<>) || definition == typeof(Stack<>))
+                return (type.GenericTypeArguments[0], false, false);
+            if (definition == typeof(HashSet<>) || definition == typeof(ISet<>))
+                return (type.GenericTypeArguments[0], false, true);
+        }
+
         Type? itemType = null;
         var isSet = false;
 
