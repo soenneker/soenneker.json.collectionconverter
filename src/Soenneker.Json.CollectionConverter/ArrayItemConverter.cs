@@ -25,11 +25,19 @@ internal sealed class ArrayItemConverter<TItem> : CollectionItemConverterBase<TI
         if (reader.TokenType == JsonTokenType.EndArray)
             return [first];
 
+        TItem second = JsonSerializer.Deserialize(ref reader, contract)!;
+        if (!reader.Read())
+            throw new JsonException("The collection JSON array was not terminated.");
+
+        if (reader.TokenType == JsonTokenType.EndArray)
+            return [first, second];
+
         TItem[] buffer = ArrayPool<TItem>.Shared.Rent(16);
         try
         {
             buffer[0] = first;
-            int count = 1;
+            buffer[1] = second;
+            int count = 2;
             do
             {
                 if (reader.TokenType == JsonTokenType.EndArray)
