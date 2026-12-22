@@ -136,6 +136,23 @@ public class CollectionConverterTests
         count.Should().Be(1);
     }
 
+    [Test]
+    public void Parallel_factories_keep_item_state_separate_and_reject_dictionaries()
+    {
+        var outputs = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        System.Threading.Tasks.Parallel.For(0, 64, _ =>
+        {
+            var factory = new CollectionConverter<InstanceIntConverter>();
+            factory.CanConvert(typeof(Dictionary<int, int>)).Should().BeFalse();
+            factory.CanConvert(typeof(List<int>)).Should().BeTrue();
+            var options = new JsonSerializerOptions();
+            options.Converters.Add(factory);
+            string json = JsonSerializer.Serialize(new List<int> { 1, 2 }, options);
+            outputs.TryAdd(json, 0).Should().BeTrue();
+        });
+        outputs.Count.Should().Be(64);
+    }
+
     private sealed class InstanceIntConverter : System.Text.Json.Serialization.JsonConverter<int>
     {
         private static int _nextId;

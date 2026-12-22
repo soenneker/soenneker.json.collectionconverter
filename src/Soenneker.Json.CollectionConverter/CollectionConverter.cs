@@ -1,6 +1,6 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using System;
-using System.Collections.Concurrent;
+using System.Threading;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text.Json;
@@ -14,15 +14,14 @@ namespace Soenneker.Json.CollectionConverter;
 public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory where TItemConverter : JsonConverter, new()
 {
     private readonly TItemConverter _itemConverter = new();
-    private readonly Func<Type, bool> _canConvert;
-    private readonly Func<Type, JsonSerializerOptions, JsonConverter?> _createConverter;
+    private readonly Func<TItemConverter, Type, bool> _canConvert;
+    private readonly Func<TItemConverter, Type, JsonSerializerOptions, JsonConverter?> _createConverter;
 
     /// <summary>Creates a reflection-based factory. Use explicit closed converter registrations when trimming.</summary>
     [RequiresUnreferencedCode("Runtime collection discovery requires constructors, factory methods and interfaces. Use the registered-factories constructor.")]
     [RequiresDynamicCode("Runtime collection discovery constructs generic converters. Use the registered-factories constructor.")]
     public CollectionConverter()
     {
-        _converterFactories = new(concurrencyLevel: 1, capacity: 4);
         _canConvert = CanConvertViaReflection;
         _createConverter = CreateConverterViaReflection;
     }
@@ -32,30 +31,25 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
     {
         ArgumentNullException.ThrowIfNull(factories);
         var registrations = new Dictionary<Type, Func<JsonSerializerOptions, JsonConverter>>(factories);
-        _canConvert = registrations.ContainsKey;
-        _createConverter = (type, options) => registrations.TryGetValue(type, out var factory) ? factory(options) : null;
+        _canConvert = (_, type) => registrations.ContainsKey(type);
+        _createConverter = (_, type, options) => registrations.TryGetValue(type, out var factory) ? factory(options) : null;
     }
-
-
-    private delegate JsonConverter ConverterFactory(JsonSerializerOptions options, JsonConverter itemConverter);
-
-    private readonly ConcurrentDictionary<Type, ConverterFactory>? _converterFactories;
 
     /// <summary>
     /// Determines whether the type is a supported collection whose item type is handled by <typeparamref name="TItemConverter"/>.
     /// </summary>
     /// <param name="typeToConvert">The type to convert.</param>
     /// <returns><see langword="true"/> when this factory can create a converter for the collection; otherwise, <see langword="false"/>.</returns>
-    public override bool CanConvert(Type? typeToConvert) => typeToConvert is not null && _canConvert(typeToConvert);
+    public override bool CanConvert(Type? typeToConvert) => typeToConvert is not null && _canConvert(_itemConverter, typeToConvert);
 
     [RequiresUnreferencedCode("Runtime collection discovery requires preserved interfaces.")]
-    private bool CanConvertViaReflection(Type? typeToConvert)
+    private static bool CanConvertViaReflection(TItemConverter itemConverter, Type typeToConvert)
     {
-        if (typeToConvert == null)
+        if (typeToConvert.IsPrimitive)
             return false;
 
-        (Type? itemType, _, _) = CollectionConverterUtils.GetItemType(typeToConvert);
-        return itemType != null && _itemConverter.CanConvert(itemType);
+        Type? itemType = CollectionConverterUtils.GetMetadata(typeToConvert)?.ItemType;
+        return itemType != null && itemConverter.CanConvert(itemType);
     }
 
     /// <summary>
@@ -64,29 +58,31 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
     /// <param name="typeToConvert">The type to convert.</param>
     /// <param name="options">The options.</param>
     /// <returns>The collection converter, or <see langword="null"/> when the type is unsupported.</returns>
-    public override JsonConverter? CreateConverter(Type typeToConvert, JsonSerializerOptions options) => _createConverter(typeToConvert, options);
+    public override JsonConverter? CreateConverter(Type typeToConvert, JsonSerializerOptions options) => _createConverter(_itemConverter, typeToConvert, options);
 
     [RequiresUnreferencedCode("Runtime collection discovery requires preserved constructors, factory methods and interfaces.")]
     [RequiresDynamicCode("Runtime collection discovery constructs generic converters.")]
-    private JsonConverter? CreateConverterViaReflection(Type typeToConvert, JsonSerializerOptions options)
+    private static JsonConverter? CreateConverterViaReflection(TItemConverter itemConverter, Type typeToConvert, JsonSerializerOptions options)
     {
-        if (typeToConvert == null)
+        CollectionConverterMetadata? metadata = CollectionConverterUtils.GetMetadata(typeToConvert);
+        if (metadata?.ItemType is not { } itemType)
             return null;
 
-        // Check cache first
-        if (_converterFactories!.TryGetValue(typeToConvert, out ConverterFactory? factory))
+        var factory = Volatile.Read(ref metadata.Factory);
+        if (factory is null)
         {
-            return factory(options, _itemConverter);
+            factory = BuildFactory(typeToConvert, itemType, metadata.IsArray, metadata.IsSet);
+            factory = Interlocked.CompareExchange(ref metadata.Factory, factory, null) ?? factory;
         }
 
-        // Get item type details
-        (Type? itemType, bool isArray, bool isSet) = CollectionConverterUtils.GetItemType(typeToConvert);
+        return factory(options, itemConverter);
+    }
 
-        if (itemType == null)
-            return null;
-
-        ConverterFactory? factoryMethod = null;
-
+    [RequiresUnreferencedCode("Runtime converter creation requires preserved constructors and factory methods.")]
+    [RequiresDynamicCode("Runtime collection discovery constructs generic converters.")]
+    private static Func<JsonSerializerOptions, JsonConverter, JsonConverter> BuildFactory(Type typeToConvert, Type itemType, bool isArray, bool isSet)
+    {
+        Func<JsonSerializerOptions, JsonConverter, JsonConverter>? factoryMethod = null;
         if (isArray)
         {
             factoryMethod = CreateFactory(
@@ -130,15 +126,13 @@ public sealed class CollectionConverter<TItemConverter> : JsonConverterFactory w
             );
         }
 
-        // Cache and return the converter
-        _converterFactories[typeToConvert] = factoryMethod;
-        return factoryMethod(options, _itemConverter);
+        return factoryMethod;
     }
 
     [RequiresUnreferencedCode("Runtime converter creation requires preserved factory methods.")]
-    private static ConverterFactory CreateFactory([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type converterType)
+    private static Func<JsonSerializerOptions, JsonConverter, JsonConverter> CreateFactory([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type converterType)
     {
         MethodInfo method = converterType.GetMethod(nameof(ArrayItemConverter<object>.Create), BindingFlags.Public | BindingFlags.Static)!;
-        return method.CreateDelegate<ConverterFactory>();
+        return method.CreateDelegate<Func<JsonSerializerOptions, JsonConverter, JsonConverter>>();
     }
 }

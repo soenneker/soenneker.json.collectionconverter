@@ -12,14 +12,34 @@ internal abstract class CollectionItemConverterBase<TEnumerable, TItem> : JsonCo
     where TEnumerable : IEnumerable<TItem>
 {
     private readonly Lazy<JsonTypeInfo<TItem>> _itemContract;
+    private JsonSerializerOptions? _options;
+    private JsonConverter? _converter;
 
     protected CollectionItemConverterBase(JsonSerializerOptions options, JsonConverter converter)
     {
         ArgumentNullException.ThrowIfNull(options);
         // Snapshot mutable settings now. Frozen settings can wait until the first item.
-        _itemContract = options.IsReadOnly
-            ? new Lazy<JsonTypeInfo<TItem>>(() => WithConverter(options, converter).GetTypeInfo<TItem>())
-            : new Lazy<JsonTypeInfo<TItem>>(WithConverter(options, converter).GetTypeInfo<TItem>);
+        if (options.IsReadOnly)
+        {
+            _options = options;
+            _converter = converter;
+        }
+        else
+        {
+            _options = WithConverter(options, converter);
+        }
+
+        _itemContract = new Lazy<JsonTypeInfo<TItem>>(ResolveItemContract);
+    }
+
+    private JsonTypeInfo<TItem> ResolveItemContract()
+    {
+        // Lazy publishes the result or exception. Release the inputs once initialization starts.
+        JsonSerializerOptions options = _options!;
+        JsonConverter? converter = _converter;
+        _options = null;
+        _converter = null;
+        return (converter is null ? options : WithConverter(options, converter)).GetTypeInfo<TItem>();
     }
 
     private static JsonSerializerOptions WithConverter(JsonSerializerOptions options, JsonConverter converter)
